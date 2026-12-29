@@ -56,11 +56,7 @@ The unit suite covers date, pricing, and cancellation rules. Integration tests r
 
 The SAM template in `infra/aws/reporting/template.yaml` creates Cognito, private image/report buckets, a daily EventBridge Scheduler, a reservation-created EventBridge rule, and the reporting Lambda. The Docker Compose services can run on one EC2 host for a small demo; only the API gateway should be internet-facing. Attach an instance role with the specific S3 image and `events:PutEvents` permissions needed by the worker, and configure the gateway and frontend with the stack outputs. Do not use local development authentication in that deployment.
 
-The AWS deployment and measured cost estimates are not claimed as complete in this source snapshot. The assignment document stays local and is ignored by Git.
+I have not deployed the AWS stack or measured the final costs yet. My assignment document stays local and is ignored by Git.
 
 An assumptions-based AWS demo and production estimate is in [docs/cost-estimate.md](docs/cost-estimate.md). It is not a quote; I will check the exact stack in the AWS Pricing Calculator before deployment.
 
-## Links
-
-- GitHub repository: https://github.com/kutay4516/hotel-reservation-system
-- Demo video: add the shareable Drive URL after recording the final AWS walkthrough.
