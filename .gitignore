@@ -1,0 +1,21 @@
+﻿# Local secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Local Python/Node build artifacts
+__pycache__/
+.venv/
+venv/
+node_modules/
+dist/
+build/
+.aws-sam/
+# Local test outputs and media
+test-results/
+artifacts/
+*.mp4
+tests/performance/write-config.json
+# Instructor-provided assignment brief (keep out of Git)
+SE4458_Final_2026-2027_Hotel_Reservation.docx

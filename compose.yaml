@@ -1,0 +1,159 @@
+﻿services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: hotel_reservations
+      POSTGRES_USER: hotel_app
+      POSTGRES_PASSWORD: local-only-change-this
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./services/reservation-service/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hotel_app -d hotel_reservations"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mongo:
+    image: mongo:7
+    volumes:
+      - mongo-data:/data/db
+    ports:
+      - "127.0.0.1:27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.12
+    environment:
+      MEILI_MASTER_KEY: local-development-key
+      MEILI_ENV: development
+    volumes:
+      - meili-data:/meili_data
+    ports:
+      - "127.0.0.1:7700:7700"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:7700/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  hotel-service:
+    build: ./services/hotel-service
+    environment:
+      NODE_ENV: development
+      PORT: 8081
+      INTERNAL_API_TOKEN: local-hotel-internal-token
+      MONGODB_URI: mongodb://mongo:27017/hotels
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: local-development-key
+      AWS_REGION: us-east-1
+      RESERVATION_SERVICE_URL: http://reservation-service:8082
+      IMAGE_BUCKET: ${IMAGE_BUCKET:-}
+    depends_on:
+      mongo: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      meilisearch: {condition: service_healthy}
+    restart: unless-stopped
+
+  reservation-service:
+    build: ./services/reservation-service
+    environment:
+      NODE_ENV: development
+      PORT: 8082
+      INTERNAL_API_TOKEN: local-hotel-internal-token
+      DATABASE_URL: postgres://hotel_app:local-only-change-this@postgres:5432/hotel_reservations
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      HOTEL_SERVICE_URL: http://hotel-service:8081
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      hotel-service: {condition: service_started}
+    restart: unless-stopped
+
+  event-worker:
+    build: ./services/event-worker
+    environment:
+      NODE_ENV: development
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: local-development-key
+      INTERNAL_API_TOKEN: local-hotel-internal-token
+      HOTEL_SERVICE_URL: http://hotel-service:8081
+      RESERVATION_SERVICE_URL: http://reservation-service:8082
+      AWS_EVENTBRIDGE_ENABLED: "false"
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+      meilisearch: {condition: service_healthy}
+      hotel-service: {condition: service_started}
+    restart: unless-stopped
+
+  api-gateway:
+    build: ./services/api-gateway
+    environment:
+      NODE_ENV: development
+      PORT: 8080
+      INTERNAL_API_TOKEN: local-hotel-internal-token
+      HOTEL_SERVICE_URL: http://hotel-service:8081
+      RESERVATION_SERVICE_URL: http://reservation-service:8082
+      WEB_ORIGIN: http://localhost:5173
+      AUTH_MODE: development
+      REPORT_API_TOKEN: ${REPORT_API_TOKEN:-local-report-token}
+    depends_on:
+      - hotel-service
+      - reservation-service
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  web:
+    build: ./apps/web
+    environment:
+      VITE_API_URL: http://localhost:8080
+    depends_on:
+      - api-gateway
+    ports:
+      - "5173:5173"
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  mongo-data:
+  redis-data:
+  rabbitmq-data:
+  meili-data:

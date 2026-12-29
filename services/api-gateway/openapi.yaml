@@ -1,0 +1,257 @@
+﻿openapi: 3.0.3
+info:
+  title: Hotel Reservation API
+  version: 1.0.0
+  description: Versioned public API for hotel discovery, administration and reservations.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose gateway
+tags:
+  - name: Hotels
+  - name: Reservations
+  - name: Administration
+paths:
+  /api/v1/hotels:
+    get:
+      tags: [Hotels]
+      summary: Search hotels
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: destination
+          schema: { type: string }
+        - in: query
+          name: checkIn
+          schema: { type: string, format: date }
+        - in: query
+          name: checkOut
+          schema: { type: string, format: date }
+        - in: query
+          name: guests
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: minStars
+          schema: { type: integer, minimum: 1, maximum: 5 }
+        - in: query
+          name: facility
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200": { description: Search result page }
+        "400": { description: Invalid search filters }
+        "503": { description: Search service unavailable }
+  /api/v1/hotels/{hotelId}:
+    get:
+      tags: [Hotels]
+      summary: Get hotel details and room types
+      parameters:
+        - in: path
+          name: hotelId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Hotel details }
+        "404": { description: Hotel not found }
+  /api/v1/hotels/{hotelId}/reviews:
+    get:
+      tags: [Hotels]
+      summary: List paginated reviews
+      parameters:
+        - in: path
+          name: hotelId
+          required: true
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer, default: 1 }
+      responses:
+        "200": { description: Review page }
+    post:
+      tags: [Hotels]
+      summary: Submit a review
+      security: [{ cognitoBearer: [] }]
+      parameters:
+        - in: path
+          name: hotelId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating, comment]
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                comment: { type: string, maxLength: 1000 }
+      responses:
+        "201": { description: Review created }
+        "409": { description: Review already submitted }
+  /api/v1/admin/hotels:
+    post:
+      tags: [Administration]
+      summary: Create a hotel
+      security: [{ cognitoBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: Hotel created }
+        "403": { description: Hotel administrator role required }
+  /api/v1/admin/hotels/{hotelId}:
+    patch:
+      tags: [Administration]
+      summary: Update an assigned hotel
+      security: [{ cognitoBearer: [] }]
+      parameters:
+        - in: path
+          name: hotelId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: Hotel updated }
+        "403": { description: User does not manage this hotel }
+  /api/v1/admin/hotels/{hotelId}/images/presign:
+    post:
+      tags: [Administration]
+      summary: Create an authorized presigned S3 image upload
+      security: [{ cognitoBearer: [] }]
+      parameters:
+        - in: path
+          name: hotelId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fileName, contentType]
+              properties:
+                fileName: { type: string }
+                contentType: { type: string }
+      responses:
+        "200": { description: Presigned upload URL and object key }
+  /api/v1/admin/hotels/{hotelId}/images/complete:
+    post:
+      tags: [Administration]
+      summary: Save an uploaded hotel image after the signed S3 upload completes
+      security: [{ cognitoBearer: [] }]
+      parameters:
+        - in: path
+          name: hotelId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [key], properties: { key: { type: string } } }
+      responses:
+        "200": { description: Image is now part of the hotel listing }
+        "403": { description: Hotel is not assigned to this administrator }
+  /api/v1/admin/inventory:
+    put:
+      tags: [Administration]
+      summary: Set total room count and nightly price for a date range
+      security: [{ cognitoBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hotelId, roomTypeId, dateFrom, dateTo, totalRooms, nightlyPrice]
+              properties:
+                hotelId: { type: string }
+                roomTypeId: { type: string }
+                dateFrom: { type: string, format: date }
+                dateTo: { type: string, format: date }
+                totalRooms: { type: integer, minimum: 0, maximum: 1000 }
+                nightlyPrice: { type: number, minimum: 0 }
+      responses:
+        "200": { description: Inventory updated }
+        "409": { description: Total cannot be lower than the number already reserved }
+  /api/v1/admin/reservations:
+    get:
+      tags: [Administration]
+      summary: List reservations for a hotel managed by the signed-in administrator
+      security: [{ cognitoBearer: [] }]
+      parameters:
+        - in: query
+          name: hotelId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Hotel reservation list }
+        "403": { description: Hotel is not assigned to this administrator }
+  /api/v1/reservations:
+    get:
+      tags: [Reservations]
+      summary: List the signed-in customer's reservations
+      security: [{ cognitoBearer: [] }]
+      responses:
+        "200": { description: Reservation list }
+    post:
+      tags: [Reservations]
+      summary: Create an idempotent reservation
+      security: [{ cognitoBearer: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hotelId, roomTypeId, checkIn, checkOut, rooms, guests]
+              properties:
+                hotelId: { type: string }
+                roomTypeId: { type: string }
+                checkIn: { type: string, format: date }
+                checkOut: { type: string, format: date }
+                rooms: { type: integer, minimum: 1 }
+                guests: { type: integer, minimum: 1 }
+      responses:
+        "201": { description: Reservation confirmed }
+        "409": { description: No inventory or duplicate request conflict }
+  /api/v1/reservations/{reservationId}/cancel:
+    post:
+      tags: [Reservations]
+      summary: Cancel an eligible reservation
+      security: [{ cognitoBearer: [] }]
+      parameters:
+        - in: path
+          name: reservationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Reservation cancelled and inventory restored }
+        "403": { description: Reservation belongs to another customer }
+        "409": { description: Cancellation is not allowed }
+components:
+  securitySchemes:
+    cognitoBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+

@@ -1,0 +1,179 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Hotel reservation demo identity, private image/report buckets, and scheduled reporting function.
+Parameters:
+  WebOrigin:
+    Type: String
+    Default: http://localhost:5173
+  ReportApiUrl:
+    Type: String
+    Description: Public URL for the gateway's protected /api/v1/internal/reports/occupancy endpoint.
+  ReportApiToken:
+    Type: String
+    NoEcho: true
+    MinLength: 24
+  ScheduleEnabled:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'true'
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 20
+    MemorySize: 128
+Resources:
+  HotelUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-users'
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          RequireUppercase: true
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+  HotelCustomerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: CUSTOMER
+      UserPoolId: !Ref HotelUserPool
+      Description: Hotel guests who can create and manage their own reservations.
+  HotelAdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: HOTEL_ADMIN
+      UserPoolId: !Ref HotelUserPool
+      Description: Hotel administrators who manage their own hotel listings.
+  HotelUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: hotel-web
+      UserPoolId: !Ref HotelUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      CallbackURLs: [!Ref WebOrigin]
+      LogoutURLs: [!Ref WebOrigin]
+      AllowedOAuthFlowsUserPoolClient: false
+  HotelImageBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${AWS::StackName}-${AWS::AccountId}-${AWS::Region}-hotel-images'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [PUT, GET, HEAD]
+            AllowedOrigins: [!Ref WebOrigin]
+            AllowedHeaders: ['content-type', 'x-amz-*']
+            ExposedHeaders: [ETag]
+            MaxAge: 300
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireNoncurrentImages
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+  HotelReportBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${AWS::StackName}-${AWS::AccountId}-${AWS::Region}-reports'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireDemoReports
+            Status: Enabled
+            ExpirationInDays: 90
+  ScheduledOccupancyReport:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-scheduled-occupancy-report'
+      CodeUri: .
+      Handler: app.handler
+      Environment:
+        Variables:
+          REPORT_API_URL: !Ref ReportApiUrl
+          REPORT_API_TOKEN: !Ref ReportApiToken
+          REPORT_BUCKET: !Ref HotelReportBucket
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref HotelReportBucket
+  SchedulerInvokeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke-occupancy-function
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ScheduledOccupancyReport.Arn
+  DailyReportSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-daily-occupancy-report'
+      Description: Generate the daily hotel occupancy summary.
+      ScheduleExpression: rate(1 day)
+      State: !If [ScheduleIsEnabled, ENABLED, DISABLED]
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      Target:
+        Arn: !GetAtt ScheduledOccupancyReport.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"source":"daily-schedule"}'
+  ReservationEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub '${AWS::StackName}-reservation-created'
+      Description: Generate a fresh occupancy snapshot after a reservation is created.
+      State: ENABLED
+      EventPattern:
+        source: [hotel.reservation]
+        detail-type: [ReservationCreated]
+      Targets:
+        - Id: ScheduledReportFunction
+          Arn: !GetAtt ScheduledOccupancyReport.Arn
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 3600
+            MaximumRetryAttempts: 5
+  ReservationEventPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ScheduledOccupancyReport
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ReservationEventRule.Arn
+Conditions:
+  ScheduleIsEnabled: !Equals [!Ref ScheduleEnabled, 'true']
+Outputs:
+  UserPoolId: { Value: !Ref HotelUserPool }
+  UserPoolClientId: { Value: !Ref HotelUserPoolClient }
+  CognitoIssuer: { Value: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${HotelUserPool}' }
+  ImageBucket: { Value: !Ref HotelImageBucket }
+  ReportBucket: { Value: !Ref HotelReportBucket }
+  ReportingFunction: { Value: !Ref ScheduledOccupancyReport }
